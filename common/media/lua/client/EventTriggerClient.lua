@@ -267,12 +267,21 @@ function EventTrigger.SetConfig(key, value)
 end
 
 -- 检测是否处于联机模式（用 world:getGameMode()，比 isClient() 更可靠）
+-- 42.22 起 getGameMode() 返回 zombie.core.GameMode 对象（旧版本返回字符串
+-- "Multiplayer"），两种返回类型都要兼容，否则联机判定会一直是 false。
 function EventTrigger.IsMultiplayer()
     local world = getWorld()
-    if world then
-        return world:getGameMode() == "Multiplayer"
+    if not world then return false end
+
+    local mode = world:getGameMode()
+    if type(mode) == "string" then
+        return mode == "Multiplayer"
     end
-    return false
+    if GameMode and mode == GameMode.MULTIPLAYER then
+        return true
+    end
+    local ok, name = pcall(function() return mode:toString() end)
+    return ok and name == "Multiplayer"
 end
 
 -- 获取指定坐标的格子
@@ -927,88 +936,14 @@ function EventTrigger._mergeHistory(sourceTriggers)
 end
 
 -- 游戏启动加载入口
--- 单机：从格子 ModData 扫描，若为空则从旧版 Global 迁移
--- 联机：向服务器请求同步（服务器 JSON 文件为权威）
+-- 本模组仅面向联机：服务器 JSON 文件为权威数据源，客户端只请求同步。
 function EventTrigger.Load()
     if not EventTrigger.IsMultiplayer() then
         dbg("Load: single-player not supported, skipping")
         return
     end
-    if EventTrigger.IsMultiplayer() then
-        dbg("Load: MP mode, requesting sync from server...")
-        EventTrigger.RequestSync()
-        return
-    end
-    -- 单机路径：从格子 ModData / Global ModData 加载
-    local data = ModData.getOrCreate("EventTrigger")
-    local saved = data.triggers
-    local hasSaved = (saved and type(saved) == "table" and #saved > 0)
-    dbg("Load: Global ModData has " .. (hasSaved and #saved or 0) .. " saved triggers")
-
-    EventTrigger.RebuildList()
-
-    if hasSaved then
-        EventTrigger._mergeHistory(saved)
-    end
-
-    -- 单机：从 Global ModData 加载交付点
-    if data.deliveryPoints and type(data.deliveryPoints) == "table" and #data.deliveryPoints > 0 then
-        EventTrigger.deliveryPoints = {}
-        for _, dp in ipairs(data.deliveryPoints) do
-            if dp.id and dp.type == "delivery" then
-                local restored = {
-                    id            = dp.id,
-                    type          = dp.type,
-                    x             = dp.x or 0,
-                    y             = dp.y or 0,
-                    z             = dp.z or 0,
-                    hintText      = dp.hintText or "Delivery Point",
-                    range         = dp.range or 3,
-                    maxPlayers    = dp.maxPlayers or -1,
-                    maxPerPlayer  = dp.maxPerPlayer or -1,
-                    requiredItems = dp.requiredItems or {},
-                    rewardItems   = dp.rewardItems or {},
-                    matchMode     = dp.matchMode or "all",
-                    costMode      = dp.costMode or "all",
-                    branches      = dp.branches or {},
-                    cooldown      = EventTrigger.makeCooldown(dp.cooldown or dp),
-                    playerDeliveries = dp.playerDeliveries or {},
-                    playerCooldowns  = dp.playerCooldowns or {},
-                    enabled       = dp.enabled ~= false,
-                    creator       = dp.creator or "unknown",
-                    createdAt     = dp.createdAt or os.time(),
-                    triggerCount  = dp.triggerCount or 0,
-                    triggeredBy   = dp.triggeredBy or {},
-                    _dlvPrompted   = {},
-                }
-                EventTrigger.deliveryPoints[#EventTrigger.deliveryPoints + 1] = restored
-            end
-        end
-    end
-
-    if #EventTrigger.triggers == 0 then
-        local legacy = saved or {}
-        if #legacy > 0 then
-            dbg("Load: migrating", #legacy, "triggers from legacy ModData to squares")
-            for _, t in ipairs(legacy) do
-                if t.x and t.y then
-                    local sqData = {
-                        message = t.message or "Trigger activated!",
-                        delay = t.delay or 3,
-                        range = t.range or 2,
-                        outputType = t.outputType or EventTrigger.OutputType.HALO,
-                        outputName = t.outputName or "",
-                        maxTriggers = t.maxTriggers or -1,
-                        creator = t.creator or "unknown",
-                    }
-                    EventTrigger.WriteToSquare(t.x, t.y, t.z or 0, sqData)
-                end
-            end
-            data.triggers = {}
-            EventTrigger.RebuildList()
-        end
-    end
-    dbg("Load: loaded", #EventTrigger.triggers, "triggers")
+    dbg("Load: MP mode, requesting sync from server...")
+    EventTrigger.RequestSync()
 end
 
 -- 向服务器请求触发器同步（仅联机）
